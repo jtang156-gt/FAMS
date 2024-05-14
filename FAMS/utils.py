@@ -408,14 +408,19 @@ def pareto_front(scores):
     scores_ = scores[scores[:, 0].argsort()]
     score_map = dict()
     for score in scores_:
-        score_map[tuple(score)], = np.where(np.all(scores == score, axis=1))[0]
+        score_map[tuple(score)] = tuple(
+            np.where(np.all(scores == score, axis=1))[0])
     pareto = np.ones(scores_.shape[0], dtype=bool)
     for i, score in enumerate(scores_):
         if pareto[i]:
             pareto[pareto] = np.any(scores_[pareto] < score, axis=1)
             pareto[i] = True
-    return [score_map[tuple(scores_[i])]
-            for i, flag in enumerate(pareto) if flag]
+    indices = list()
+    for i, flag in enumerate(pareto):
+        if flag:
+            indices.extend(score_map[tuple(scores_[i])])
+    indices.sort()
+    return indices
 
 
 def plot_proportion(x, scores, width=0.8, new_fig=False, items=None,
