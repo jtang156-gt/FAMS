@@ -371,7 +371,7 @@ class Model(Item):
         -----
         Output array is 1-D if only one response
         Input array is always 2-D
-        This is for working with scikit-learn
+        This is for working with sklearn
 
         Parameters
         ----------
@@ -2310,7 +2310,7 @@ class ModelRanking(Ranking):
         -----
         Output array is 1-D if only one response
         Input array is always 2-D
-        This is for working with scikit-learn
+        This is for working with sklearn
 
         Parameters
         ----------

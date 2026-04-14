@@ -1,5 +1,5 @@
 import matplotlib.pyplot as plt
-from matplotlib.cm import gray, gray_r, viridis
+from matplotlib import colormaps
 import random
 
 from FAMS.model_rankings import Model
@@ -12,19 +12,19 @@ plt.rc('figure', figsize=(fig_width, fig_height))
 plt.rc('savefig', dpi=600, transparent=True)
 
 cdf = False
-cmap, plot = viridis, True
+cmap, plot = colormaps['viridis'], True
 # dark_background, tight, save = True, True, 'svg'  # for presentation
 dark_background, tight, save = False, False, False  # for running and testing
 # dark_background, tight, save = False, True, 'pdf'  # for document
 threshold, freq_only = 80, False
 if dark_background:
-    mono_cmap = gray_r
+    mono_cmap = colormaps['gray_r']
     plt.rc(('xtick', 'ytick'), color='w')
     plt.rc('text', color='w')
     plt.rc('axes', edgecolor='w', labelcolor='w')
     plt.rc('legend', framealpha=0.)
 else:
-    mono_cmap = gray
+    mono_cmap = colormaps['gray']
 
 random.seed(2)  # for randomly generating orders if needed
 
