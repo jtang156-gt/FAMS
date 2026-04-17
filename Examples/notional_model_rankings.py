@@ -60,5 +60,7 @@ for model_times in (exponential_time_variation(),
     adjusted.multiattribute_scoring(
         input_columns, time_columns, plot=plot, cmap=mono_cmap, plot_single=True)
 
+adjusted.plot_score_bars(cmap=cmap)
+
 if __name__ == '__main__':
     plt.show()
