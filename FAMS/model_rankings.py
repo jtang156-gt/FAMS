@@ -1,4 +1,4 @@
-from itertools import combinations, permutations, cycle
+from itertools import combinations, permutations, cycle, islice
 from math import sqrt, log, ceil
 from operator import attrgetter, itemgetter
 from random import shuffle
@@ -19,6 +19,7 @@ from numpy import linspace
 from pandas import DataFrame, Series, read_json
 from scipy.interpolate import InterpolatedUnivariateSpline, griddata
 from scipy.optimize import brentq
+from sklearn import set_config
 from sklearn.base import clone
 from sklearn.gaussian_process import GaussianProcessRegressor
 from sklearn.gaussian_process.kernels import ConstantKernel, RBF
@@ -27,6 +28,11 @@ from sklearn.model_selection import GridSearchCV
 from sklearn.neighbors import KernelDensity
 from time import time
 from adjustText import adjust_text
+
+import multiprocess as mp
+import math
+
+set_config(enable_metadata_routing=True)
 
 from .utils import (
     dist_median, flatten, get_colors, get_kde,
@@ -901,7 +907,7 @@ class Ranking(RankedOrder):
             scores_ = np.array([_i for _j in scores_ for _i in _j])
             scores[key] = scores_
             params = {'bandwidth': 5 * np.logspace(-2, 1, 20)}
-            grid = GridSearchCV(KernelDensity(), params, cv=len(scores_))
+            grid = GridSearchCV(KernelDensity().set_fit_request(sample_weight=True), params, cv=len(scores_))
             grid.fit(scores_[:, None], sample_weight=weights)
             kde = grid.best_estimator_
             bandwidths[key] = kde.bandwidth
@@ -1600,13 +1606,13 @@ class Ranking(RankedOrder):
           - Assumes each point generates a centered Gaussian distribution
           - KDE bandwidth is equivalent to the variance
           - P(X > Y) = P(X - Y > 0)
-          - X(\mu_X, \sigma_X^2) - Y(\mu_Y, \sigma_Y^2) =
-            => Z(\mu_X - \mu_Y, \sigma_X^2 + \sigma_Y^2)
+          - X(mu_X, sigma_X^2) - Y(mu_Y, sigma_Y^2) =
+            => Z(mu_X - mu_Y, sigma_X^2 + sigma_Y^2)
           - Regenerate subtracted distribution and integrate to get
             P(X - Y > 0) then P(Y > X) = 1 - P(X - Y > 0)
         - Tested using correlation (commented section, obsolete)
-          - \sigma_{X+Y}^2 = \sigma_X^2 + \sigma_Y^2 + 2\rho\sigma_X\sigma_Y
-          - \rho is Pearson correlation coefficient
+          - sigma_{X+Y}^2 = sigma_X^2 + sigma_Y^2 + 2rhosigma_Xsigma_Y
+          - rho is Pearson correlation coefficient
           - However, this is widening the spread of the distribution if
             they are more correlated, which is the opposite of the goal
             here
@@ -2402,26 +2408,103 @@ class ModelRanking(Ranking):
             print(_start, _diff)
             return _updated
 
-        count = 0
-        for i in range(2, len(self.items) + 1):
-            t0 = time()
-            j, new_scores = 0, list()
-            num = num_permutations(len(self.items), stop=i - 1)
-            for k, order in enumerate(permutations(ids, i)):
+        def process_chunk(chunk):
+
+            worker_name = mp.current_process().name
+            print(f"{worker_name} received a chunk!")
+
+            results = []
+            for order in chunk:
                 key = ', '.join(str(_) for _ in order)
                 fidelity = score_fid(order)
                 efficiency = score_eff(order)
-                new_scores.append((key, fidelity, efficiency,
-                                   1 / fidelity, 1 / efficiency))
-                count += 1
-                j += 1
-                if j > 1e6:
-                    dominant = _update(dominant, new_scores)
-                    if len(dominant) / (num + k) <= stop:
-                        break
-                    j, new_scores = 0, list()
+                # Calculate scores and inverses in the worker
+                results.append((key, fidelity, efficiency, 1 / fidelity, 1 / efficiency))
+            return results
+
+        def chunked_iterable(iterable, size):
+            it = iter(iterable)
+            while True:
+                chunk = tuple(islice(it, size))
+                if not chunk:
+                    break
+                yield chunk
+
+        count = 0
+        SMALL_DATASET_THRESHOLD = 300000
+        UPDATE_THRESHOLD = 1_000_000
+        use_multiprocessing = True
+        for i in range(2, len(self.items) + 1):
+            t0 = time()
+            j, new_scores = 0, list()
+            num_perms = num_permutations(len(self.items), stop=i - 1)
+            num_cores = mp.cpu_count()
+            if num_perms < SMALL_DATASET_THRESHOLD:
+                num_cores = 1
+                CHUNK_SIZE = num_perms
+            else:
+                CHUNK_SIZE = max(1, min(50000, num_perms // (num_cores * 4)))
+
+            perm_generator = chunked_iterable(permutations(ids, i), CHUNK_SIZE)
+            k = 0
+            j = 0
+            new_scores = []
+
+            if use_multiprocessing and (num_perms > SMALL_DATASET_THRESHOLD):
+                pool = mp.Pool(processes=num_cores)
+
+                print(f'Starting pool with {num_cores}, Chunk size: {CHUNK_SIZE}.')
+
+                try:
+                    with tqdm(total=num_perms, desc=f"Evaluating {len(ids)}P{i}", unit="perms") as pbar:
+                        for chunk_results in pool.imap_unordered(process_chunk, perm_generator):
+                            new_scores.extend(chunk_results)
+
+                            chunk_length = len(chunk_results)
+                            k += chunk_length
+                            j += chunk_length
+
+                            pbar.update(chunk_length)
+
+                            # 1 Million Check (Safety Valve)
+                            if j >= UPDATE_THRESHOLD:
+                                print(f"Hit {UPDATE_THRESHOLD} iterations. Updating dominant...")
+                                # dominant = _update(dominant, new_scores)
+
+                                # Early Stopping Check
+                                if len(dominant) / (num_perms + k) <= stop:
+                                    print("Safety valve triggered! Stopping this permutation size early.")
+                                    break  # Breaks out of the imap loop
+
+                                j = 0
+                                new_scores.clear()
+
+                finally:
+                    # Clean up the pool so we don't leak memory on the next 'i'
+                    pool.terminate()
+                    pool.join()
+
+                    # 4. THE CRITICAL FLUSH (Catching the leftovers)
+                if new_scores:
+                    print(f"Flushing remaining {len(new_scores)} scores...")
+                    # dominant = _update(dominant, new_scores)
+
+            else:
+                for k, order in enumerate(permutations(ids, i)):
+                    key = ', '.join(str(_) for _ in order)
+                    fidelity = score_fid(order)
+                    efficiency = score_eff(order)
+                    new_scores.append((key, fidelity, efficiency,
+                                       1 / fidelity, 1 / efficiency))
+                    count += 1
+                    j += 1
+                    if j > 1e6:
+                        dominant = _update(dominant, new_scores)
+                        if len(dominant) / (num_perms + k) <= stop:
+                            break
+                        j, new_scores = 0, list()
             dominant = _update(dominant, new_scores)
-            num_ = num + k
+            num_ = num_perms + k
             ratio = len(dominant) / num_
             print('1:{:,} in {:,} permutations'.format(int(1 / ratio), num_))
             if ratio <= stop:
