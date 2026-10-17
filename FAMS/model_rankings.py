@@ -7,6 +7,7 @@ from os.path import isfile
 import json
 from json.decoder import JSONDecodeError
 from io import StringIO
+from datetime import datetime
 
 from tqdm import tqdm
 from matplotlib.lines import Line2D
@@ -2405,7 +2406,7 @@ class ModelRanking(Ranking):
             indices = pareto_front(_check)
             _updated = _current[indices]
             _diff = len(indices) - _start
-            print(_start, _diff)
+            # print(_start, _diff)
             return _updated
 
         def process_chunk(chunk):
@@ -2432,8 +2433,9 @@ class ModelRanking(Ranking):
 
         count = 0
         SMALL_DATASET_THRESHOLD = 300000
-        UPDATE_THRESHOLD = 1_000_000
-        use_multiprocessing = True
+        # UPDATE_THRESHOLD = 1_000_000
+        UPDATE_THRESHOLD = 300_000
+        use_multiprocessing = False
         for i in range(2, len(self.items) + 1):
             t0 = time()
             j, new_scores = 0, list()
@@ -2451,7 +2453,7 @@ class ModelRanking(Ranking):
             new_scores = []
 
             if use_multiprocessing and (num_perms > SMALL_DATASET_THRESHOLD):
-                pool = mp.Pool(processes=num_cores)
+                pool = mp.Pool(processes=(num_cores-2))
 
                 print(f'Starting pool with {num_cores}, Chunk size: {CHUNK_SIZE}.')
 
@@ -2506,14 +2508,15 @@ class ModelRanking(Ranking):
             dominant = _update(dominant, new_scores)
             num_ = num_perms + k
             ratio = len(dominant) / num_
-            print('1:{:,} in {:,} permutations'.format(int(1 / ratio), num_))
+            print(f'[{datetime.now():%Y-%m-%d %H:%M:%S}] 1:{int(1 / ratio):,} in {num_:,} permutations')
             if ratio <= stop:
                 warn('Permutation limit exceeded after {:,} permutations. '
                      'Max length: {}'.format(num_, i))
                 break
             else:
-                print('Size {} model combinations took {} seconds'.format(
-                    i, time() - t0))
+                # print('Size {} model combinations took {} seconds'.format(
+                #     i, time() - t0))
+                pass
         print('{} permutations evaluated'.format(count))
         efficiency = dominant[:, 2].astype(float)
         fidelity = dominant[:, 1].astype(float)
