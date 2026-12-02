@@ -2406,117 +2406,38 @@ class ModelRanking(Ranking):
             indices = pareto_front(_check)
             _updated = _current[indices]
             _diff = len(indices) - _start
-            # print(_start, _diff)
+            print(_start, _diff)
             return _updated
 
-        def process_chunk(chunk):
-
-            worker_name = mp.current_process().name
-            print(f"{worker_name} received a chunk!")
-
-            results = []
-            for order in chunk:
-                key = ', '.join(str(_) for _ in order)
-                fidelity = score_fid(order)
-                efficiency = score_eff(order)
-                # Calculate scores and inverses in the worker
-                results.append((key, fidelity, efficiency, 1 / fidelity, 1 / efficiency))
-            return results
-
-        def chunked_iterable(iterable, size):
-            it = iter(iterable)
-            while True:
-                chunk = tuple(islice(it, size))
-                if not chunk:
-                    break
-                yield chunk
-
         count = 0
-        SMALL_DATASET_THRESHOLD = 300000
-        # UPDATE_THRESHOLD = 1_000_000
-        UPDATE_THRESHOLD = 300_000
-        use_multiprocessing = False
         for i in range(2, len(self.items) + 1):
             t0 = time()
             j, new_scores = 0, list()
-            num_perms = num_permutations(len(self.items), stop=i - 1)
-            num_cores = mp.cpu_count()
-            if num_perms < SMALL_DATASET_THRESHOLD:
-                num_cores = 1
-                CHUNK_SIZE = num_perms
-            else:
-                CHUNK_SIZE = max(1, min(50000, num_perms // (num_cores * 4)))
-
-            perm_generator = chunked_iterable(permutations(ids, i), CHUNK_SIZE)
-            k = 0
-            j = 0
-            new_scores = []
-
-            if use_multiprocessing and (num_perms > SMALL_DATASET_THRESHOLD):
-                pool = mp.Pool(processes=(num_cores-2))
-
-                print(f'Starting pool with {num_cores}, Chunk size: {CHUNK_SIZE}.')
-
-                try:
-                    with tqdm(total=num_perms, desc=f"Evaluating {len(ids)}P{i}", unit="perms") as pbar:
-                        for chunk_results in pool.imap_unordered(process_chunk, perm_generator):
-                            new_scores.extend(chunk_results)
-
-                            chunk_length = len(chunk_results)
-                            k += chunk_length
-                            j += chunk_length
-
-                            pbar.update(chunk_length)
-
-                            # 1 Million Check (Safety Valve)
-                            if j >= UPDATE_THRESHOLD:
-                                print(f"Hit {UPDATE_THRESHOLD} iterations. Updating dominant...")
-                                # dominant = _update(dominant, new_scores)
-
-                                # Early Stopping Check
-                                if len(dominant) / (num_perms + k) <= stop:
-                                    print("Safety valve triggered! Stopping this permutation size early.")
-                                    break  # Breaks out of the imap loop
-
-                                j = 0
-                                new_scores.clear()
-
-                finally:
-                    # Clean up the pool so we don't leak memory on the next 'i'
-                    pool.terminate()
-                    pool.join()
-
-                    # 4. THE CRITICAL FLUSH (Catching the leftovers)
-                if new_scores:
-                    print(f"Flushing remaining {len(new_scores)} scores...")
-                    # dominant = _update(dominant, new_scores)
-
-            else:
-                for k, order in enumerate(permutations(ids, i)):
-                    key = ', '.join(str(_) for _ in order)
-                    fidelity = score_fid(order)
-                    efficiency = score_eff(order)
-                    new_scores.append((key, fidelity, efficiency,
-                                       1 / fidelity, 1 / efficiency))
-                    count += 1
-                    j += 1
-                    if j > 1e6:
-                        dominant = _update(dominant, new_scores)
-                        if len(dominant) / (num_perms + k) <= stop:
-                            break
-                        j, new_scores = 0, list()
+            num = num_permutations(len(self.items), stop=i - 1)
+            for k, order in enumerate(permutations(ids, i)):
+                key = ', '.join(str(_) for _ in order)
+                fidelity = score_fid(order)
+                efficiency = score_eff(order)
+                new_scores.append((key, fidelity, efficiency,
+                                   1 / fidelity, 1 / efficiency))
+                count += 1
+                j += 1
+                if j > 1e6:
+                    dominant = _update(dominant, new_scores)
+                    if len(dominant) / (num + k) <= stop:
+                        break
+                    j, new_scores = 0, list()
             dominant = _update(dominant, new_scores)
-            num_ = num_perms + k
+            num_ = num + k
             ratio = len(dominant) / num_
-            print(f'[{datetime.now():%Y-%m-%d %H:%M:%S}] 1:{int(1 / ratio):,} in {num_:,} permutations')
+            print('1:{:,} in {:,} permutations'.format(int(1 / ratio), num_))
             if ratio <= stop:
                 warn('Permutation limit exceeded after {:,} permutations. '
                      'Max length: {}'.format(num_, i))
                 break
             else:
-                # print('Size {} model combinations took {} seconds'.format(
-                #     i, time() - t0))
-                pass
+                print('Size {} model combinations took {} seconds'.format(
+                    i, time() - t0))
         print('{} permutations evaluated'.format(count))
         efficiency = dominant[:, 2].astype(float)
         fidelity = dominant[:, 1].astype(float)
